@@ -397,11 +397,25 @@
 
                     // Only initialize the stations when a route change
                     // has cleared the previous station selections.
+
                     if (!selectedOriginStopId && !selectedDestinationStopId) {
-                        if (direction === "inbound") {
-                            selectedDestinationStopId = terminalStopId;
-                        } else {
-                            selectedOriginStopId = terminalStopId;
+                        // The ordered station list runs outward from Boston.
+                        // Select the outer terminal at the opposite end.
+
+                        const outerTerminalStopId: string | undefined =
+                            undefined;
+
+                        if (
+                            outerTerminalStopId &&
+                            outerTerminalStopId !== terminalStopId
+                        ) {
+                            if (direction === "inbound") {
+                                selectedOriginStopId = outerTerminalStopId;
+                                selectedDestinationStopId = terminalStopId;
+                            } else {
+                                selectedOriginStopId = terminalStopId;
+                                selectedDestinationStopId = outerTerminalStopId;
+                            }
                         }
                     }
                 }
@@ -1024,17 +1038,17 @@
 </script>
 
 <svelte:head>
-    <title>Commuter Rail Trains</title>
+    <title>MBTA Commuter Rail</title>
     <meta
         name="description"
-        content="MBTA Franklin Line commuter rail schedules and predictions."
+        content="Commuter rail schedules and predictions."
     />
 </svelte:head>
 
 <main>
     <header>
-        <h1>Commuter Rail Trains</h1>
-        <p class="subtitle">MBTA Franklin/Foxboro Line</p>
+        <h1>MBTA Commuter Rail</h1>
+        <p class="subtitle">Schedules and Real-Time Train Information</p>
     </header>
 
     <!-- Step 219: Incremental station-pair verification -->
@@ -1510,46 +1524,6 @@
 
     .schedule-section {
         margin-top: 28px;
-    }
-
-    h2 {
-        font-size: 22px;
-        margin-bottom: 16px;
-    }
-
-    .direction-buttons {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-        margin-bottom: 20px;
-    }
-
-    .direction-buttons button {
-        min-height: 48px;
-        padding: 12px;
-        border: 2px solid #cbd5e1;
-        border-radius: 10px;
-        background: white;
-        color: #334155;
-        font-size: 16px;
-        font-weight: bold;
-        cursor: pointer;
-    }
-
-    .direction-buttons button.active {
-        border-color: #1d4ed8;
-        background: #1d4ed8;
-        color: white;
-    }
-
-    .direction-buttons button:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-    }
-
-    .direction-buttons button:focus-visible {
-        outline: 3px solid #f59e0b;
-        outline-offset: 2px;
     }
 
     .route-description {

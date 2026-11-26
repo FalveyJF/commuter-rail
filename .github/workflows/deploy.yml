@@ -1,5 +1,5 @@
 
-name: Deploy Franklin Line Trains
+name: Deploy MBTA Commuter Rail
 
 on:
   push:

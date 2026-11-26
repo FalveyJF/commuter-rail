@@ -23,7 +23,7 @@ export default defineConfig({
 			}),
 
 			paths: {
-				base: '/franklin-line-trains'
+				base: '/commuter-rail'
 			}
 
 		})
