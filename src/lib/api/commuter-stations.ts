@@ -6,6 +6,20 @@ export interface CommuterRailStation {
     name: string;
 }
 
+// Response from our Express/MySQL backend.
+interface BackendStation {
+    id: string;
+    name: string;
+}
+
+interface BackendStationsResponse {
+    routeId: string;
+    serviceDate: string;
+    count: number;
+    stops: BackendStation[];
+}
+
+// Response from the original MBTA API.
 interface APIStop {
     id: string;
     attributes: {
@@ -15,23 +29,60 @@ interface APIStop {
 }
 
 /**
- * Retrieve passenger stations for a commuter rail line.
- * Returns station IDs rather than individual platform IDs.
+ * Retrieve stations from our Express/MySQL backend.
+ *
+ * The backend combines individual boarding platforms
+ * under their parent stations and returns each station
+ * once.
+ *
+ * This function is used during local development.
  */
-export async function getCommuterRailStations(
+async function getBackendStations(
     routeId: string
 ): Promise<CommuterRailStation[]> {
-    if (!routeId.trim()) {
-        throw new Error('A commuter rail route ID is required.');
+
+    const url =
+        `/api/routes/${encodeURIComponent(routeId)}/stops`;
+
+    const response = await fetch(url);
+
+    if (!response.ok) {
+        throw new Error(
+            `Backend station request failed: HTTP ${response.status}`
+        );
     }
+
+    const json: BackendStationsResponse =
+        await response.json();
+
+    if (!Array.isArray(json.stops)) {
+        throw new Error(
+            'Invalid backend station response'
+        );
+    }
+
+    return json.stops
+        .map((station) => ({
+            id: station.id,
+            name: station.name
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Retrieve stations directly from the MBTA API.
+ *
+ * Retained for the published GitHub Pages website
+ * until our backend has a public HTTPS address.
+ */
+async function getMbtaStations(
+    routeId: string
+): Promise<CommuterRailStation[]> {
 
     const url = new URL(`${MBTA_API_BASE}/stops`);
 
     url.searchParams.set('filter[route]', routeId);
-
-    // GTFS location_type 1 means a station.
     url.searchParams.set('filter[location_type]', '1');
-
     url.searchParams.set('page[limit]', '100');
 
     const response = await fetch(url);
@@ -64,6 +115,32 @@ export async function getCommuterRailStations(
 }
 
 /**
+ * Public station-loading function.
+ *
+ * Local development uses MySQL.
+ * Published GitHub Pages uses the original MBTA API.
+ *
+ * Preserve the existing interface so +page.svelte
+ * and the station selector do not need changes.
+ */
+export async function getCommuterRailStations(
+    routeId: string
+): Promise<CommuterRailStation[]> {
+
+    if (!routeId.trim()) {
+        throw new Error(
+            'A commuter rail route ID is required.'
+        );
+    }
+
+    if (import.meta.env.DEV) {
+        return getBackendStations(routeId);
+    }
+
+    return getMbtaStations(routeId);
+}
+
+/**
  * Order commuter rail stations using an outbound
  * stop sequence from the MBTA.
  *
@@ -76,6 +153,7 @@ export function orderCommuterRailStations(
     stations: CommuterRailStation[],
     outboundStopIds: string[]
 ): CommuterRailStation[] {
+
     const stationPositions = new Map<string, number>();
 
     outboundStopIds.forEach((stopId, index) => {

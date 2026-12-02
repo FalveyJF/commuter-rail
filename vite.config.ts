@@ -3,8 +3,24 @@ import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
+
 export default defineConfig({
+	// Forward local frontend API requests to our
+	// Express/MySQL backend on port 3001.
+	//
+	// This proxy operates only during local development.
+	// GitHub Pages does not use the Vite development proxy.
+	server: {
+		proxy: {
+			'/api': {
+				target: 'http://localhost:3001',
+				changeOrigin: true
+			}
+		}
+	},
+
 	plugins: [
+
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.

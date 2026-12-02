@@ -5,6 +5,7 @@ import type {
   MBTAPrediction,
   MBTAVehicle
 } from '#lib/mbta-types.ts';
+import { getBackendTrainLookup } from '#lib/api/backend-trains.ts';
 
 const MBTA_API_BASE = 'https://api-v3.mbta.com';
 
@@ -167,6 +168,9 @@ export interface MatchedTrain {
   trainNumber: string;
   directionId: 0 | 1;
   vehicleLabel: string | null;
+  // Track assignments from the backend, when available.
+  departureTrack?: string | null;
+  arrivalTrack?: string | null;
   departure: MBTASchedule;
   arrival: MBTASchedule;
 }
@@ -193,7 +197,20 @@ export async function getTrainLookup(
   routeId: string = FRANKLIN_ROUTE_ID
 ): Promise<TrainLookupResult> {
 
-
+  // In local development, retrieve train information
+  // from our Express/MySQL backend through the Vite proxy.
+  //
+  // The deployed GitHub Pages version continues using
+  // the original MBTA API implementation below.
+  if (import.meta.env.DEV) {
+    return getBackendTrainLookup(
+      originStopId,
+      destinationStopId,
+      directionId,
+      date,
+      routeId
+    );
+  }
 
 
   const [originData, destinationData] = await Promise.all([

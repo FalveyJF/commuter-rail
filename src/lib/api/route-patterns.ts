@@ -272,7 +272,15 @@ export interface ResolvedRoutePattern
     patternId: string;
     name: string;
 }
-
+/**
+ * Route-pattern response from our Express/MySQL backend.
+ * Station IDs are already in scheduled travel order.
+ */
+interface BackendRoutePatternsResponse {
+    routeId: string;
+    count: number;
+    patterns: ResolvedRoutePattern[];
+}
 /**
  * Combine route patterns with previously retrieved
  * ordered station sequences.
@@ -720,63 +728,53 @@ export function buildOutboundStationOrder(
 }
 
 /**
- * Retrieve a line's outbound stop sequences and
- * arrange its stations in travel order.
+ * Retrieve ordered commuter rail stations using MySQL.
  *
- * Includes multiple outbound route patterns so
- * stations on different branches are retained.
+ * The backend returns all stored outbound route patterns,
+ * including branches and short-turn services.
  *
- * Uses the existing cached MBTA requests.
+ * No direct MBTA API requests are made here.
  */
 export async function getOrderedCommuterRailStations(
     routeId: string,
     stations: CommuterRailStation[]
 ): Promise<CommuterRailStation[]> {
-    // Retrieve route patterns for this line.
-    const patterns =
-        await getCachedCommuterRailRoutePatterns(routeId);
-
-    // Keep outbound patterns, including branches.
-    const outboundPatterns =
-        getOutboundRoutePatterns(patterns);
-
-    if (outboundPatterns.length === 0) {
-        return stations;
-    }
-
-    // Retrieve their ordered station sequences.
-
-    let stationsByTrip: Map<string, string[]>;
-
     try {
-        stationsByTrip =
-            await loadRoutePatternStations(outboundPatterns);
+        // Retrieve ordered route patterns from our backend.
+        const response = await fetch(
+            `/api/routes/${encodeURIComponent(routeId)}/patterns`
+        );
+
+        if (!response.ok) {
+            throw new Error(
+                `Unable to retrieve route patterns: HTTP ${response.status}`
+            );
+        }
+
+        const data =
+            (await response.json()) as BackendRoutePatternsResponse;
+
+        // Preserve the station list if no patterns are available.
+        if (data.patterns.length === 0) {
+            return stations;
+        }
+
+        // Combine branches using the existing ordering algorithm.
+        const outboundStopIds =
+            buildOutboundStationOrder(data.patterns);
+
+        // Apply the resulting order to the station selector.
+        return orderCommuterRailStations(
+            stations,
+            outboundStopIds
+        );
     } catch (error) {
-        // Preserve the station selector if the MBTA
-        // temporarily rejects route-pattern requests.
+        // Do not prevent station selection if ordering fails.
         console.warn(
-            "Station ordering unavailable; using the station list.",
+            "Backend station ordering unavailable; using station list.",
             error
         );
 
         return stations;
     }
-
-
-    // Associate each sequence with its route pattern.
-    const resolvedPatterns =
-        combineRoutePatternStations(
-            outboundPatterns,
-            stationsByTrip
-        );
-
-    // Combine the sequences into one outbound order.
-    const outboundStopIds =
-        buildOutboundStationOrder(resolvedPatterns);
-
-    // Apply that order to the complete station list.
-    return orderCommuterRailStations(
-        stations,
-        outboundStopIds
-    );
 }

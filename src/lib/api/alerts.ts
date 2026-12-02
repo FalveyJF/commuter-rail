@@ -56,6 +56,39 @@ export interface MBTAAlert {
 }
 
 /**
+ * Retrieve alerts from the Express/MySQL backend.
+ *
+ * The backend already returns the MBTAAlert structure
+ * expected by the frontend's filtering and display logic.
+ */
+async function getBackendCommuterRailAlerts(
+  routeId: string
+): Promise<MBTAAlert[]> {
+  const query = new URLSearchParams({
+    route: routeId
+  });
+
+  const response = await fetch(
+    `/api/alerts?${query.toString()}`
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      `Backend alerts request failed: HTTP ${response.status}`
+    );
+  }
+
+  const json: {
+    data: MBTAAlert[];
+  } = await response.json();
+
+  if (!Array.isArray(json.data)) {
+    throw new Error('Unexpected backend alerts response');
+  }
+
+  return json.data;
+}
+/**
  * Retrieve Franklin Line service alerts.
  *
  * This retrieves alerts associated with the route.
@@ -65,9 +98,13 @@ export interface MBTAAlert {
 
 
 export async function getCommuterRailAlerts(
-    routeId: string
+  routeId: string
 ): Promise<MBTAAlert[]> {
-
+  // Use Express/MySQL during local development.
+  // Production still uses the direct MBTA API temporarily.
+  if (import.meta.env.DEV) {
+    return getBackendCommuterRailAlerts(routeId);
+  }
 
   const url = new URL(`${MBTA_API_BASE}/alerts`);
 

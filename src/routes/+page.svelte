@@ -71,6 +71,10 @@
     let manualDirectionOverride = $state(false);
 
     let serviceDate = $state("");
+    // False: automatically use today's Eastern service date.
+    // True: preserve the date manually selected by the user.
+
+    let manualDateOverride = $state(false);
     let trains = $state<TrainWithPredictions[]>([]);
 
     let loading = $state(true);
@@ -402,8 +406,10 @@
                         // The ordered station list runs outward from Boston.
                         // Select the outer terminal at the opposite end.
 
+                        // Select the last station in the ordered outbound list.
+                        // This is our initial outer-terminal selection.
                         const outerTerminalStopId: string | undefined =
-                            undefined;
+                            stations.at(-1)?.id;
 
                         if (
                             outerTerminalStopId &&
@@ -415,6 +421,16 @@
                             } else {
                                 selectedOriginStopId = terminalStopId;
                                 selectedDestinationStopId = outerTerminalStopId;
+                            }
+                            // The new line's terminal stations are now selected.
+                            // Clear any verification pending for the previous journey.
+                            stationJourneyPendingVerification = false;
+
+                            // Automatically load trains for the new station pair.
+                            // This runs only when the stations were initialized
+                            // following a line change.
+                            if (hasValidStationSelection()) {
+                                void loadData(direction, true);
                             }
                         }
                     }
@@ -506,7 +522,21 @@
             item.train.departure.attributes.departure_time
         );
     }
-
+    /**
+     * Return the best available arrival timestamp.
+     *
+     * Prefer the predicted arrival when available.
+     * Otherwise use the scheduled arrival.
+     *
+     * This represents the expected completion time,
+     * not confirmation that the train physically arrived.
+     */
+    function getExpectedArrival(item: TrainWithPredictions): string | null {
+        return (
+            item.arrivalPrediction?.attributes.arrival_time ??
+            item.train.arrival.attributes.arrival_time
+        );
+    }
     /**
      * Describe how long ago a train's expected departure
      * time passed.
@@ -558,16 +588,46 @@
         trains
             .filter((item) => {
                 const departure = getExpectedDeparture(item);
+                const arrival = getExpectedArrival(item);
 
                 if (!departure) {
                     return false;
                 }
 
-                return (
-                    showPastTrains ||
-                    new Date(departure).getTime() + DEPARTURE_GRACE_PERIOD_MS >=
-                        currentTime
-                );
+                // Show all matching trains when past trains are enabled,
+                // or when viewing a service date other than today.
+                // Time-based filtering applies only to today's service.
+                if (showPastTrains || serviceDate !== getEasternServiceDate()) {
+                    return true;
+                }
+
+                const departureMs = new Date(departure).getTime();
+
+                if (!Number.isFinite(departureMs)) {
+                    return false;
+                }
+
+                // Preserve the 15-minute grace period after
+                // the expected departure time.
+                if (departureMs + DEPARTURE_GRACE_PERIOD_MS >= currentTime) {
+                    return true;
+                }
+
+                // A train may still be traveling even though
+                // its departure time passed more than 15 minutes ago.
+                if (!arrival) {
+                    return false;
+                }
+
+                const arrivalMs = new Date(arrival).getTime();
+
+                if (!Number.isFinite(arrivalMs)) {
+                    return false;
+                }
+
+                // Keep the train visible until its expected arrival.
+                // This does not confirm its physical location.
+                return arrivalMs >= currentTime;
             })
             .sort((a, b) => {
                 const timeA = getExpectedDeparture(a);
@@ -639,7 +699,9 @@
         predictionWarning = "";
 
         try {
-            const date = getEasternServiceDate();
+            // Use the selected service date when available.
+            // Fall back to today's Eastern date during initialization.
+            const date = serviceDate || getEasternServiceDate();
 
             const trainLookup = await getTrainLookup(
                 requestedOriginStopId,
@@ -994,17 +1056,21 @@
 
         const today = getEasternServiceDate();
 
+        // Preserve a manually selected service date.
+        // Automatic mode follows the current Eastern date.
+        const expectedDate = manualDateOverride ? serviceDate : today;
+
         const selectedDirection = manualDirectionOverride
             ? direction
             : getDefaultDirection();
 
-        const dateChanged = today !== serviceDate;
+        const dateChanged = expectedDate !== serviceDate;
         const directionChanged = selectedDirection !== direction;
 
         if (dateChanged || directionChanged) {
             direction = selectedDirection;
             syncStationsWithDirection(selectedDirection);
-            serviceDate = today;
+            serviceDate = expectedDate;
             trains = [];
             lastUpdated = null;
             predictionWarning = "";
@@ -1018,6 +1084,59 @@
         }
 
         void loadData(direction, false);
+    }
+
+    /**
+     * Select a specific GTFS service date.
+     * Preserve the selection across automatic refreshes.
+     */
+    function selectServiceDate(date: string) {
+        // Require the YYYY-MM-DD format used by the backend.
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return;
+        }
+
+        if (manualDateOverride && date === serviceDate) {
+            return;
+        }
+
+        manualDateOverride = true;
+        serviceDate = date;
+
+        // Invalidate any previous request.
+        requestNumber++;
+
+        trains = [];
+        lastUpdated = null;
+        predictionWarning = "";
+        errorMessage = "";
+
+        void loadData(direction, true);
+    }
+
+    /**
+     * Restore automatic Eastern service-date selection.
+     */
+    function returnToToday() {
+        manualDateOverride = false;
+
+        const today = getEasternServiceDate();
+
+        if (serviceDate === today) {
+            return;
+        }
+
+        serviceDate = today;
+
+        // Invalidate any previous request.
+        requestNumber++;
+
+        trains = [];
+        lastUpdated = null;
+        predictionWarning = "";
+        errorMessage = "";
+
+        void loadData(direction, true);
     }
 
     onMount(() => {
@@ -1138,10 +1257,30 @@
         </div>
 
         {#if serviceDate}
-            <p class="date">
-                Service date: {formatServiceDate(serviceDate)}
-            </p>
+            <div class="service-date-controls">
+                <label for="service-date-input"> Service date </label>
+
+                <input
+                    id="service-date-input"
+                    type="date"
+                    value={serviceDate}
+                    onchange={(event) => {
+                        selectServiceDate(event.currentTarget.value);
+                    }}
+                />
+
+                {#if manualDateOverride}
+                    <button type="button" onclick={returnToToday}>
+                        Today
+                    </button>
+                {/if}
+
+                <span class="date">
+                    {formatServiceDate(serviceDate)}
+                </span>
+            </div>
         {/if}
+
         {#if commuterRailRoutes.length > 0}
             <CommuterRailLineSelector
                 routes={commuterRailRoutes}
@@ -1309,7 +1448,12 @@
 
                             <div class="times">
                                 <div class="time-block">
-                                    <span class="label">{originName}</span>
+                                    <span class="label">
+                                        {originName}
+                                        {#if item.train.departureTrack}
+                                            · Track {item.train.departureTrack}
+                                        {/if}
+                                    </span>
 
                                     <div class="scheduled-time-row">
                                         <strong class="time">
@@ -1371,7 +1515,12 @@
                                 </div>
 
                                 <div class="time-block arrival">
-                                    <span class="label">{destinationName}</span>
+                                    <span class="label">
+                                        {destinationName}
+                                        {#if item.train.arrivalTrack}
+                                            · Track {item.train.arrivalTrack}
+                                        {/if}
+                                    </span>
 
                                     <div class="scheduled-time-row">
                                         <strong class="time">
@@ -1568,12 +1717,12 @@
     .train-list {
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
         margin-top: 16px;
     }
 
     .train-card {
-        padding: 8px 10px;
+        padding: 6px 8px;
         background: white;
         border: 1px solid #e2e8f0;
         border-radius: 10px;
@@ -1583,17 +1732,17 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        margin-bottom: 6px;
+        margin-bottom: 3px;
     }
 
     .train-number {
         display: block;
-        font-size: 28px;
+        font-size: 23px;
         color: #172554;
     }
 
     .direction-label {
-        padding: 6px 10px;
+        padding: 3px 7px;
         border-radius: 6px;
         background: #dbeafe;
         color: #1e40af;
