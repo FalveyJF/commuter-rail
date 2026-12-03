@@ -19,6 +19,8 @@ interface BackendTrain {
     vehicleLabel: string | null;
     // Next station of the vehicle's currently reported trip.
     vehicleNextStation: string | null;
+    // UTC timestamp of the vehicle's last reported location.
+    vehicleLocationUpdatedAt: string | null;
     directionId: number;
     scheduledDeparture: string;
     scheduledArrival: string;
@@ -195,6 +197,8 @@ export async function getBackendTrainLookup(
             vehicleLabel: train.vehicleLabel,
             // Preserve the vehicle's next station across rail lines.
             vehicleNextStation: train.vehicleNextStation,
+            // Preserve the timestamp for stale-location styling.
+            vehicleLocationUpdatedAt: train.vehicleLocationUpdatedAt,
             // Preserve track assignments supplied by MySQL.
             departureTrack: train.departureTrack,
             arrivalTrack: train.arrivalTrack,

@@ -171,6 +171,9 @@ export interface MatchedTrain {
   // Next station of the physical vehicle's current trip.
   // May be on a different commuter rail line.
   vehicleNextStation?: string | null;
+  // UTC timestamp of the vehicle's last reported location.
+  // Used to distinguish current from last-known locations.
+  vehicleLocationUpdatedAt?: string | null;
   // Track assignments from the backend, when available.
   departureTrack?: string | null;
   arrivalTrack?: string | null;

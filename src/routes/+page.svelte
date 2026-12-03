@@ -1425,7 +1425,17 @@
                                 {#if item.train.vehicleLabel}
                                     Vehicle:{item.train
                                         .vehicleLabel}{#if item.train.vehicleNextStation}
-                                        [{item.train.vehicleNextStation}]{/if}
+                                        {#if item.train.vehicleLocationUpdatedAt && currentTime - new Date(item.train.vehicleLocationUpdatedAt).getTime() > 10 * 60 * 1000}
+                                            <span
+                                                style="color: #b9770e; font-style: italic;"
+                                            >
+                                                [{item.train
+                                                    .vehicleNextStation}]
+                                            </span>
+                                        {:else}
+                                            [{item.train.vehicleNextStation}]
+                                        {/if}
+                                    {/if}
                                 {/if}
 
                                 <span class="direction-label">
