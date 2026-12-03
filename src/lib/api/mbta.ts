@@ -168,6 +168,9 @@ export interface MatchedTrain {
   trainNumber: string;
   directionId: 0 | 1;
   vehicleLabel: string | null;
+  // Next station of the physical vehicle's current trip.
+  // May be on a different commuter rail line.
+  vehicleNextStation?: string | null;
   // Track assignments from the backend, when available.
   departureTrack?: string | null;
   arrivalTrack?: string | null;

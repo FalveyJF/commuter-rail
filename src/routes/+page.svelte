@@ -1423,9 +1423,9 @@
                                 </div>
 
                                 {#if item.train.vehicleLabel}
-                                    <span class="duration">
-                                        Vehicle:{item.train.vehicleLabel}
-                                    </span>
+                                    Vehicle:{item.train
+                                        .vehicleLabel}{#if item.train.vehicleNextStation}
+                                        [{item.train.vehicleNextStation}]{/if}
                                 {/if}
 
                                 <span class="direction-label">

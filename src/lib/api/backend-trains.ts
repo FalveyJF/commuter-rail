@@ -17,6 +17,8 @@ interface BackendTrain {
     tripId: string;
     trainNumber: string;
     vehicleLabel: string | null;
+    // Next station of the vehicle's currently reported trip.
+    vehicleNextStation: string | null;
     directionId: number;
     scheduledDeparture: string;
     scheduledArrival: string;
@@ -191,7 +193,8 @@ export async function getBackendTrainLookup(
             trainNumber: train.trainNumber,
             directionId: train.directionId as 0 | 1,
             vehicleLabel: train.vehicleLabel,
-
+            // Preserve the vehicle's next station across rail lines.
+            vehicleNextStation: train.vehicleNextStation,
             // Preserve track assignments supplied by MySQL.
             departureTrack: train.departureTrack,
             arrivalTrack: train.arrivalTrack,
