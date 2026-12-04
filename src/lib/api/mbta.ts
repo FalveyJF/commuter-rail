@@ -174,6 +174,12 @@ export interface MatchedTrain {
   // UTC timestamp of the vehicle's last reported location.
   // Used to distinguish current from last-known locations.
   vehicleLocationUpdatedAt?: string | null;
+  // Last station reported through trip boarding predictions.
+  // Available even when no physical vehicle is assigned.
+  tripLastStation?: string | null;
+
+  // UTC timestamp of the last trip boarding-status observation.
+  tripLocationObservedAt?: string | null;
   // Track assignments from the backend, when available.
   departureTrack?: string | null;
   arrivalTrack?: string | null;

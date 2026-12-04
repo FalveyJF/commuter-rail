@@ -1345,9 +1345,9 @@
         {:else if stationCatalogError}
             <p role="alert">{stationCatalogError}</p>
         {/if}
-        <label class="test-option">
+        <label class="past-trains-option">
             <input type="checkbox" bind:checked={showPastTrains} />
-            Show past trains (testing)
+            Show Past Trains
         </label>
 
         {#if loading}
@@ -1422,20 +1422,36 @@
                                     {/if}
                                 </div>
 
-                                {#if item.train.vehicleLabel}
-                                    Vehicle:{item.train
-                                        .vehicleLabel}{#if item.train.vehicleNextStation}
-                                        {#if item.train.vehicleLocationUpdatedAt && currentTime - new Date(item.train.vehicleLocationUpdatedAt).getTime() > 10 * 60 * 1000}
+                                {#if item.train.vehicleLabel || item.train.tripLastStation}
+                                    <span class="vehicle-location">
+                                        {#if item.train.vehicleLabel}
+                                            Vehicle:{item.train.vehicleLabel}
+                                            {#if item.train.vehicleNextStation}
+                                                {#if item.train.vehicleLocationUpdatedAt && currentTime - new Date(item.train.vehicleLocationUpdatedAt).getTime() > 10 * 60 * 1000}
+                                                    <span
+                                                        style="color: #b9770e; font-style: italic;"
+                                                    >
+                                                        [{item.train
+                                                            .vehicleNextStation}]
+                                                    </span>
+                                                {:else}
+                                                    <span>
+                                                        ({item.train
+                                                            .vehicleNextStation})
+                                                    </span>
+                                                {/if}
+                                            {/if}
+                                        {:else if item.train.tripLastStation}
+                                            Location:
                                             <span
                                                 style="color: #b9770e; font-style: italic;"
+                                                title="Last reported boarding station; vehicle location not confirmed"
                                             >
-                                                [{item.train
-                                                    .vehicleNextStation}]
+                                                &lt;{item.train
+                                                    .tripLastStation}&gt;
                                             </span>
-                                        {:else}
-                                            [{item.train.vehicleNextStation}]
                                         {/if}
-                                    {/if}
+                                    </span>
                                 {/if}
 
                                 <span class="direction-label">
@@ -1700,7 +1716,7 @@
         line-height: 1.5;
     }
 
-    .test-option {
+    .past-trains-option {
         display: flex;
         align-items: center;
         gap: 10px;
@@ -1709,7 +1725,7 @@
         cursor: pointer;
     }
 
-    .test-option input {
+    .past-trains-option input {
         width: 20px;
         height: 20px;
     }
