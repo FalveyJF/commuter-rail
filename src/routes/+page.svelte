@@ -17,6 +17,11 @@
     import { calculateDelay } from "#lib/train-delays.ts";
 
     import {
+        getCachedEquipmentConnections,
+        type EquipmentConnectionResponse,
+    } from "#lib/api/equipment-connections.ts";
+
+    import {
         getEasternServiceDate,
         formatServiceDate,
         getDefaultDirection,
@@ -76,7 +81,15 @@
 
     let manualDateOverride = $state(false);
     let trains = $state<TrainWithPredictions[]>([]);
+    // Equipment-source predictions are stored separately from
+    // train schedules and actual vehicle assignments.
+    let equipmentConnections = $state<
+        Record<string, EquipmentConnectionResponse>
+    >({});
 
+    // Identifies the active batch of equipment requests.
+    // A newer batch invalidates older responses.
+    let equipmentRequestNumber = 0;
     let loading = $state(true);
     let refreshing = $state(false);
     let errorMessage = $state("");
@@ -669,6 +682,62 @@
         );
     }
 
+    /**
+     * Load expected inbound equipment sources for outbound trains.
+     *
+     * Runs independently of the train schedule request.
+     * Equipment predictions are supplementary information.
+     */
+    async function loadEquipmentConnections(
+        trainList: TrainWithPredictions[],
+        date: string,
+    ) {
+        const thisRequest = ++equipmentRequestNumber;
+
+        // Clear predictions if the selected service date changed.
+        // This avoids displaying equipment sources for another day.
+        equipmentConnections = {};
+
+        const outboundTrains = trainList.filter(
+            (item) => item.train.directionId === 0,
+        );
+
+        // Fetch equipment sources concurrently.
+        // Individual failures must not affect other trains.
+        const results = await Promise.allSettled(
+            outboundTrains.map(async (item) => {
+                const tripId = item.train.tripId;
+
+                const result = await getCachedEquipmentConnections(
+                    tripId,
+                    date,
+                );
+
+                return { tripId, result };
+            }),
+        );
+
+        // Ignore results from superseded requests.
+        if (thisRequest !== equipmentRequestNumber || serviceDate !== date) {
+            return;
+        }
+
+        const nextConnections: Record<string, EquipmentConnectionResponse> = {};
+
+        for (const result of results) {
+            if (result.status === "fulfilled") {
+                nextConnections[result.value.tripId] = result.value.result;
+            } else {
+                console.warn(
+                    "Unable to retrieve equipment connection:",
+                    result.reason,
+                );
+            }
+        }
+
+        equipmentConnections = nextConnections;
+    }
+
     async function loadData(
         selectedDirection: CommuteDirection,
         fullLoad: boolean,
@@ -751,6 +820,9 @@
                 arrivalPredictions,
             );
 
+            // Load equipment-source predictions independently.
+            // Do not delay or interrupt the normal train schedule.
+            void loadEquipmentConnections(trains, date);
             //
 
             serviceDate = date;
@@ -1400,6 +1472,14 @@
                                 null,
                         )}
 
+                        {@const equipmentConnection =
+                            equipmentConnections[item.train.tripId]}
+
+                        {@const expectedEquipment =
+                            equipmentConnection?.candidates.find(
+                                (candidate) => candidate.status === "EXPECTED",
+                            )}
+
                         <article class="train-card">
                             <div class="card-header">
                                 <div class="train-heading">
@@ -1460,7 +1540,24 @@
                                         : "Outbound"}
                                 </span>
                             </div>
-
+                            <!-- Display an inferred inbound equipment source.
+                                 This is historical evidence, not a confirmed assignment. -->
+                            {#if item.train.directionId === 0 && expectedEquipment}
+                                <div class="equipment-connection">
+                                    <span class="equipment-connection-label">
+                                        Expected inbound equipment:
+                                    </span>
+                                    <!-- Show the expected inbound train and reported outbound vehicle. -->
+                                    <strong>
+                                        {expectedEquipment.inboundTrain}:{item
+                                            .train.vehicleLabel ?? "Unknown"}
+                                    </strong>
+                                    <span class="equipment-connection-details">
+                                        ({expectedEquipment.turnaroundMinutes} min
+                                        turnaround)
+                                    </span>
+                                </div>
+                            {/if}
                             {#if getDeparturePassedMessage(item)}
                                 <div class="departure-warning" role="status">
                                     <strong>
@@ -2029,5 +2126,25 @@
     .station-pair-error {
         color: #b91c1c;
         font-size: 13px;
+    }
+    /* Supplementary equipment connection information.
+   Keep the line compact for mobile train cards. */
+    .equipment-connection {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 0.25rem;
+        margin: 0.35rem 0;
+        font-size: 0.8rem;
+        line-height: 1.3;
+    }
+
+    .equipment-connection-label {
+        color: #576579;
+    }
+
+    .equipment-connection-details {
+        color: #576579;
+        font-size: 0.75rem;
     }
 </style>
