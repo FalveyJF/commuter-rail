@@ -17,6 +17,8 @@ interface BackendTrain {
     tripId: string;
     trainNumber: string;
     vehicleLabel: string | null;
+    // Source of the vehicle assignment reported by the backend.
+    vehicleSource: 'explicit' | 'previous' | 'predicted' | 'unknown';
     // Next station of the vehicle's currently reported trip.
     vehicleNextStation: string | null;
     // UTC timestamp of the vehicle's last reported location.
@@ -200,6 +202,7 @@ export async function getBackendTrainLookup(
             trainNumber: train.trainNumber,
             directionId: train.directionId as 0 | 1,
             vehicleLabel: train.vehicleLabel,
+            vehicleSource: train.vehicleSource,
             // Preserve the vehicle's next station across rail lines.
             vehicleNextStation: train.vehicleNextStation,
             // Preserve the timestamp for stale-location styling.

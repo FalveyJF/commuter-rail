@@ -15,11 +15,12 @@
     } from "#lib/prediction-matching.ts";
 
     import { calculateDelay } from "#lib/train-delays.ts";
-
     import {
-        getCachedEquipmentConnections,
-        type EquipmentConnectionResponse,
-    } from "#lib/api/equipment-connections.ts";
+        checkVehicleAssignment,
+        getExplicitVehiclesForTrips,
+        getTerminalArrivalTimes,
+        type VehicleStatus,
+    } from "#lib/vehicle-status.ts";
 
     import {
         getEasternServiceDate,
@@ -81,15 +82,230 @@
 
     let manualDateOverride = $state(false);
     let trains = $state<TrainWithPredictions[]>([]);
-    // Equipment-source predictions are stored separately from
-    // train schedules and actual vehicle assignments.
-    let equipmentConnections = $state<
-        Record<string, EquipmentConnectionResponse>
-    >({});
+    // Service-date + MBTA trip ID: vehicle history belongs to a trip, not a vehicle alone.
+    let vehicleStatusByTrip = $state<Record<string, VehicleStatus>>({});
+    const vehicleHistory = new Map<string, VehicleStatus>();
+    let vehicleCheckRequestNumber = 0;
 
-    // Identifies the active batch of equipment requests.
-    // A newer batch invalidates older responses.
-    let equipmentRequestNumber = 0;
+    function vehicleKey(date: string, tripId: string): string {
+        return date + ":" + tripId;
+    }
+
+    // Keep evidence from earlier visits to this browser. The backend should
+    // ultimately persist these observations for all devices.
+    const VEHICLE_HISTORY_STORAGE_KEY = "commuter-rail:vehicle-history:v2";
+
+    function restoreVehicleHistory() {
+        try {
+            const raw = localStorage.getItem(VEHICLE_HISTORY_STORAGE_KEY);
+            if (!raw) return;
+            const entries: unknown = JSON.parse(raw);
+            if (!Array.isArray(entries)) return;
+            for (const entry of entries) {
+                if (!Array.isArray(entry) || entry.length !== 2) continue;
+                const [key, rawStatus] = entry;
+                if (
+                    typeof key !== "string" ||
+                    typeof rawStatus !== "object" ||
+                    !rawStatus
+                )
+                    continue;
+                const status = rawStatus as Partial<VehicleStatus>;
+                if (
+                    typeof status.label !== "string" ||
+                    status.confirmedOnce !== true
+                )
+                    continue;
+                if (
+                    status.source !== "explicit" &&
+                    status.source !== "previous"
+                )
+                    continue;
+                vehicleHistory.set(key, {
+                    label: status.label,
+                    source: status.source,
+                    confirmedOnce: true,
+                    struck: status.struck === true,
+                });
+            }
+        } catch {
+            // Browser storage may be unavailable. Continue using in-memory state.
+        }
+    }
+
+    function persistVehicleHistory() {
+        try {
+            // Persist only explicit evidence, not unverified suggestions.
+            const entries = [...vehicleHistory.entries()]
+                .filter(
+                    ([key, status]) =>
+                        /^\d{4}-\d{2}-\d{2}:/.test(key) && status.confirmedOnce,
+                )
+                .slice(-500);
+            localStorage.setItem(
+                VEHICLE_HISTORY_STORAGE_KEY,
+                JSON.stringify(entries),
+            );
+        } catch {
+            // A storage failure must never prevent the schedule from loading.
+        }
+    }
+
+    // Establish the vehicle display state using backend evidence first.
+    // A recorded explicit assignment must remain green after the trip
+    // completes, even if that vehicle subsequently operates another trip.
+    function prepareVehicleStatuses(
+        list: TrainWithPredictions[],
+        date: string,
+    ) {
+        const next: Record<string, VehicleStatus> = {};
+
+        for (const item of list) {
+            const key = vehicleKey(date, item.train.tripId);
+            const previous = vehicleHistory.get(key);
+
+            const reported = item.train.vehicleLabel;
+            const reportedSource = item.train.vehicleSource;
+
+            let status: VehicleStatus;
+
+            if (reported && reportedSource === "explicit") {
+                // The backend has an actual MBTA vehicle-to-trip
+                // observation for this service date and trip ID.
+                //
+                // This evidence takes precedence over an older
+                // browser cache, including a different vehicle.
+                status = {
+                    label: reported,
+                    source: "explicit",
+                    confirmedOnce: true,
+                    struck: false,
+                };
+            } else if (previous?.confirmedOnce) {
+                // Preserve a previously verified assignment when
+                // the latest response contains no explicit evidence.
+                status = previous;
+            } else if (reported && previous?.label === reported) {
+                status = previous;
+            } else if (reported) {
+                // A label without explicit evidence is only
+                // a previously observed assignment.
+                status = {
+                    label: reported,
+                    source: "previous",
+                    confirmedOnce: false,
+                    struck: false,
+                };
+            } else if (previous) {
+                status = previous;
+            } else {
+                status = {
+                    label: null,
+                    source: "unknown",
+                    confirmedOnce: false,
+                    struck: false,
+                };
+            }
+
+            vehicleHistory.set(key, status);
+            next[key] = status;
+        }
+
+        vehicleStatusByTrip = next;
+
+        // Preserve confirmed assignment provenance across reloads.
+        persistVehicleHistory();
+    }
+
+    // One batched query discovers NEW explicit assignments by trip ID.
+    // A separate vehicle lookup establishes actual reassignment elsewhere.
+    // Terminal completion is based on the LAST STOP OF THE TRIP, not the
+    // user's selected destination (e.g. Norwood Central mid-route).
+    async function refreshVehicleStatuses(
+        list: TrainWithPredictions[],
+        date: string,
+    ) {
+        const batch = ++vehicleCheckRequestNumber;
+        const tripIds = [...new Set(list.map((item) => item.train.tripId))];
+        const today = getEasternServiceDate();
+        if (date !== today) return;
+
+        const [assigned, terminalTimes] = await Promise.all([
+            getExplicitVehiclesForTrips(tripIds),
+            getTerminalArrivalTimes(tripIds, date),
+        ]);
+        if (batch !== vehicleCheckRequestNumber || serviceDate !== date) return;
+
+        const now = Date.now();
+        const next = { ...vehicleStatusByTrip };
+        const updates = await Promise.all(
+            list.map(async (item) => {
+                const tripId = item.train.tripId;
+                const key = vehicleKey(date, tripId);
+                const previous = vehicleHistory.get(key) ?? next[key];
+                if (!previous) return { key, updated: null };
+
+                // A missing terminal time is NOT proof that a train is active.
+                // Be conservative: do not strike an assignment in that case.
+                const terminal = terminalTimes?.get(tripId);
+                const completed = terminal !== undefined && terminal <= now;
+                if (completed) return { key, updated: previous };
+
+                const current = assigned?.get(tripId);
+                if (current) {
+                    // The MBTA explicitly assigned this vehicle to THIS trip.
+                    // Replace the older value without keeping it on the card.
+                    return {
+                        key,
+                        updated: {
+                            label: current.label,
+                            source: "explicit" as const,
+                            confirmedOnce: true,
+                            struck: false,
+                        },
+                    };
+                }
+
+                // No vehicle assigned to this trip in the fresh response.
+                // Absence or an API failure is not itself a reassignment.
+                if (
+                    !previous.label ||
+                    !previous.confirmedOnce ||
+                    terminal === undefined
+                ) {
+                    return { key, updated: previous };
+                }
+                const check = await checkVehicleAssignment(
+                    previous.label,
+                    tripId,
+                );
+                if (check.kind === "match") {
+                    return {
+                        key,
+                        updated: {
+                            ...previous,
+                            source: "explicit" as const,
+                            struck: false,
+                        },
+                    };
+                }
+                if (check.kind === "different-trip" && terminal > Date.now()) {
+                    return { key, updated: { ...previous, struck: true } };
+                }
+                return { key, updated: previous };
+            }),
+        );
+
+        if (batch !== vehicleCheckRequestNumber || serviceDate !== date) return;
+        for (const { key, updated } of updates) {
+            if (!updated) continue;
+            vehicleHistory.set(key, updated);
+            next[key] = updated;
+        }
+        vehicleStatusByTrip = next;
+        persistVehicleHistory();
+    }
+
     let loading = $state(true);
     let refreshing = $state(false);
     let errorMessage = $state("");
@@ -651,7 +867,6 @@
                     new Date(timeB ?? 0).getTime()
                 );
             })
-            .slice(0, showPastTrains ? undefined : 10),
     );
 
     function formatTime(timestamp: string | null): string {
@@ -681,63 +896,6 @@
                 60000,
         );
     }
-
-    /**
-     * Load expected inbound equipment sources for outbound trains.
-     *
-     * Runs independently of the train schedule request.
-     * Equipment predictions are supplementary information.
-     */
-    async function loadEquipmentConnections(
-        trainList: TrainWithPredictions[],
-        date: string,
-    ) {
-        const thisRequest = ++equipmentRequestNumber;
-
-        // Clear predictions if the selected service date changed.
-        // This avoids displaying equipment sources for another day.
-        equipmentConnections = {};
-
-        const outboundTrains = trainList.filter(
-            (item) => item.train.directionId === 0,
-        );
-
-        // Fetch equipment sources concurrently.
-        // Individual failures must not affect other trains.
-        const results = await Promise.allSettled(
-            outboundTrains.map(async (item) => {
-                const tripId = item.train.tripId;
-
-                const result = await getCachedEquipmentConnections(
-                    tripId,
-                    date,
-                );
-
-                return { tripId, result };
-            }),
-        );
-
-        // Ignore results from superseded requests.
-        if (thisRequest !== equipmentRequestNumber || serviceDate !== date) {
-            return;
-        }
-
-        const nextConnections: Record<string, EquipmentConnectionResponse> = {};
-
-        for (const result of results) {
-            if (result.status === "fulfilled") {
-                nextConnections[result.value.tripId] = result.value.result;
-            } else {
-                console.warn(
-                    "Unable to retrieve equipment connection:",
-                    result.reason,
-                );
-            }
-        }
-
-        equipmentConnections = nextConnections;
-    }
-
     async function loadData(
         selectedDirection: CommuteDirection,
         fullLoad: boolean,
@@ -819,11 +977,9 @@
                 departurePredictions,
                 arrivalPredictions,
             );
-
-            // Load equipment-source predictions independently.
-            // Do not delay or interrupt the normal train schedule.
-            void loadEquipmentConnections(trains, date);
-            //
+            // Update the labels immediately; verify explicit assignments asynchronously.
+            prepareVehicleStatuses(trains, date);
+            void refreshVehicleStatuses(trains, date);
 
             serviceDate = date;
             currentTime = Date.now();
@@ -1212,6 +1368,7 @@
     }
 
     onMount(() => {
+        restoreVehicleHistory();
         serviceDate = getEasternServiceDate();
         direction = getDefaultDirection();
         syncStationsWithDirection(direction);
@@ -1471,14 +1628,10 @@
                             item.arrivalPrediction?.attributes.arrival_time ??
                                 null,
                         )}
-
-                        {@const equipmentConnection =
-                            equipmentConnections[item.train.tripId]}
-
-                        {@const expectedEquipment =
-                            equipmentConnection?.candidates.find(
-                                (candidate) => candidate.status === "EXPECTED",
-                            )}
+                        {@const vehicleStatus =
+                            vehicleStatusByTrip[
+                                vehicleKey(serviceDate, item.train.tripId)
+                            ]}
 
                         <article class="train-card">
                             <div class="card-header">
@@ -1501,63 +1654,38 @@
                                         </span>
                                     {/if}
                                 </div>
-
-                                {#if item.train.vehicleLabel || item.train.tripLastStation}
-                                    <span class="vehicle-location">
-                                        {#if item.train.vehicleLabel}
-                                            Vehicle:{item.train.vehicleLabel}
-                                            {#if item.train.vehicleNextStation}
-                                                {#if item.train.vehicleLocationUpdatedAt && currentTime - new Date(item.train.vehicleLocationUpdatedAt).getTime() > 10 * 60 * 1000}
-                                                    <span
-                                                        style="color: #b9770e; font-style: italic;"
-                                                    >
-                                                        [{item.train
-                                                            .vehicleNextStation}]
-                                                    </span>
-                                                {:else}
-                                                    <span>
-                                                        ({item.train
-                                                            .vehicleNextStation})
-                                                    </span>
-                                                {/if}
-                                            {/if}
-                                        {:else if item.train.tripLastStation}
-                                            Location:
-                                            <span
-                                                style="color: #b9770e; font-style: italic;"
-                                                title="Last reported boarding station; vehicle location not confirmed"
-                                            >
-                                                &lt;{item.train
-                                                    .tripLastStation}&gt;
-                                            </span>
-                                        {/if}
-                                    </span>
-                                {/if}
-
+                                <span
+                                    class="vehicle-location vehicle-source"
+                                    class:source-explicit={vehicleStatus?.source ===
+                                        "explicit"}
+                                    class:source-predicted={vehicleStatus?.source ===
+                                        "predicted"}
+                                    class:source-previous={vehicleStatus?.source ===
+                                        "previous"}
+                                    class:source-unknown={!vehicleStatus?.label}
+                                    class:vehicle-struck={vehicleStatus?.struck}
+                                    title={vehicleStatus?.struck
+                                        ? "Vehicle reassigned to a different MBTA trip before this train completed"
+                                        : vehicleStatus?.source === "explicit"
+                                          ? "Explicit MBTA vehicle-to-trip assignment"
+                                          : vehicleStatus?.source === "previous"
+                                            ? "Previously reported vehicle; current assignment not verified"
+                                            : vehicleStatus?.source ===
+                                                "predicted"
+                                              ? "Predicted vehicle; not explicitly assigned"
+                                              : "No vehicle assignment available"}
+                                >
+                                    Vehicle: {vehicleStatus?.label ?? "Unknown"}
+                                    {#if vehicleStatus?.source === "explicit" && !vehicleStatus.struck && vehicleStatus.label === item.train.vehicleLabel && item.train.vehicleNextStation && item.train.vehicleLocationUpdatedAt && Math.abs(currentTime - new Date(item.train.vehicleLocationUpdatedAt).getTime()) <= 10 * 60 * 1000}
+                                        ({item.train.vehicleNextStation})
+                                    {/if}
+                                </span>
                                 <span class="direction-label">
                                     {direction === "inbound"
                                         ? "Inbound"
                                         : "Outbound"}
                                 </span>
                             </div>
-                            <!-- Display an inferred inbound equipment source.
-                                 This is historical evidence, not a confirmed assignment. -->
-                            {#if item.train.directionId === 0 && expectedEquipment}
-                                <div class="equipment-connection">
-                                    <span class="equipment-connection-label">
-                                        Expected inbound equipment:
-                                    </span>
-                                    <!-- Show the expected inbound train and reported outbound vehicle. -->
-                                    <strong>
-                                        {expectedEquipment.inboundTrain}:{item
-                                            .train.vehicleLabel ?? "Unknown"}
-                                    </strong>
-                                    <span class="equipment-connection-details">
-                                        ({expectedEquipment.turnaroundMinutes} min
-                                        turnaround)
-                                    </span>
-                                </div>
-                            {/if}
                             {#if getDeparturePassedMessage(item)}
                                 <div class="departure-warning" role="status">
                                     <strong>
@@ -2127,24 +2255,22 @@
         color: #b91c1c;
         font-size: 13px;
     }
-    /* Supplementary equipment connection information.
-   Keep the line compact for mobile train cards. */
-    .equipment-connection {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 0.25rem;
-        margin: 0.35rem 0;
-        font-size: 0.8rem;
-        line-height: 1.3;
-    }
 
-    .equipment-connection-label {
-        color: #576579;
+    /* Only the vehicle field changes color; delays retain their own styling. */
+    .vehicle-source.source-explicit {
+        color: #17803d;
     }
-
-    .equipment-connection-details {
-        color: #576579;
-        font-size: 0.75rem;
+    .vehicle-source.source-predicted {
+        color: #a76800;
+    }
+    .vehicle-source.source-previous {
+        color: #2563eb;
+    }
+    .vehicle-source.source-unknown {
+        color: #111;
+        font-style: italic;
+    }
+    .vehicle-source.vehicle-struck {
+        text-decoration: line-through;
     }
 </style>

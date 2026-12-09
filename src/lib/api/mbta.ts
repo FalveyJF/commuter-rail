@@ -168,6 +168,9 @@ export interface MatchedTrain {
   trainNumber: string;
   directionId: 0 | 1;
   vehicleLabel: string | null;
+  // Explicit MBTA provenance from the backend, when available.
+  // Optional because the GitHub Pages version uses the MBTA API directly.
+  vehicleSource?: 'explicit' | 'previous' | 'predicted' | 'unknown';
   // Next station of the physical vehicle's current trip.
   // May be on a different commuter rail line.
   vehicleNextStation?: string | null;
