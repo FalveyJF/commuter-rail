@@ -3,7 +3,8 @@ import type {
   MBTASchedule,
   MBTATrip,
   MBTAPrediction,
-  MBTAVehicle
+  MBTAVehicle,
+  MBTAStop
 } from '#lib/mbta-types.ts';
 import { getBackendTrainLookup } from '#lib/api/backend-trains.ts';
 
@@ -53,6 +54,8 @@ export interface StationScheduleData {
   trips: MBTATrip[];
   predictions: MBTAPrediction[];
   vehicles: MBTAVehicle[];
+  // Stop metadata used to resolve track numbers.
+  stops: MBTAStop[];
 }
 
 
@@ -73,8 +76,9 @@ export async function getStationSchedules(
   url.searchParams.set('filter[date]', date);
 
 
-  url.searchParams.set('include', 'trip,prediction.vehicle');
-
+  // Include stop information in the existing MBTA request.
+  url.searchParams.set('include', 'trip,prediction.vehicle,stop,prediction.stop'
+  );
 
   url.searchParams.set('page[limit]', String(PAGE_SIZE));
 
@@ -82,6 +86,8 @@ export async function getStationSchedules(
   const tripMap = new Map<string, MBTATrip>();
   const predictionMap = new Map<string, MBTAPrediction>();
   const vehicleMap = new Map<string, MBTAVehicle>();
+  // Collect stop records referenced by schedules and predictions.
+  const stopMap = new Map<string, MBTAStop>();
 
   let nextUrl: string | null = url.toString();
   let pagesRetrieved = 0;
@@ -113,7 +119,7 @@ export async function getStationSchedules(
 
     const json: {
       data: MBTASchedule[];
-      included?: Array<MBTATrip | MBTAPrediction | MBTAVehicle>;
+      included?: Array<MBTATrip | MBTAPrediction | MBTAVehicle | MBTAStop>;
       links?: {
         next?: string | null;
       };
@@ -131,8 +137,10 @@ export async function getStationSchedules(
       } else if (resource.type === 'prediction') {
         predictionMap.set(resource.id, resource);
       } else if (resource.type === 'vehicle') {
-        vehicleMap.set(resource.id, resource);
-      }
+        vehicleMap.set(resource.id, resource)
+      } else if (resource.type === 'stop') {
+        stopMap.set(resource.id, resource as MBTAStop);
+      };
     }
 
 
@@ -153,7 +161,8 @@ export async function getStationSchedules(
     schedules: [...scheduleMap.values()],
     trips: [...tripMap.values()],
     predictions: [...predictionMap.values()],
-    vehicles: [...vehicleMap.values()]
+    vehicles: [...vehicleMap.values()],
+    stops: [...stopMap.values()]
   };
 
 
@@ -269,6 +278,36 @@ export async function getTrainLookup(
     arrivalsByTrip.set(tripId, existing);
   }
 
+  // Resolve platform codes without making additional API requests.
+  const stopsById = new Map(
+    [...originData.stops, ...destinationData.stops].map(
+      (stop) => [stop.id, stop]
+    )
+  );
+
+  function getTrack(stopId: string | undefined): string | null {
+    if (!stopId) return null;
+
+    const code = stopsById.get(stopId)?.attributes.platform_code;
+    return code?.trim() || null;
+  }
+
+  // Find the latest prediction-associated track for a trip and stop.
+  // A prediction may reference a different platform than the schedule.
+  function getPredictedTrack(
+    tripId: string,
+    scheduledStopSequence: number,
+    predictions: MBTAPrediction[]
+  ): string | null {
+    const prediction = predictions.find(
+      (p) =>
+        p.relationships.trip.data?.id === tripId &&
+        p.attributes.stop_sequence === scheduledStopSequence
+    );
+
+    return getTrack(prediction?.relationships.stop.data?.id);
+  }
+
   const matched = new Map<string, MatchedTrain>();
 
   // Find a valid origin and destination for each trip.
@@ -347,6 +386,23 @@ export async function getTrainLookup(
         trainNumber: trip.attributes.name,
         directionId: attributes.direction_id as 0 | 1,
         vehicleLabel: vehicleByTrip.get(tripId)?.attributes.label ?? null,
+        // Prefer a prediction-specific track when one is provided.
+        // Otherwise use the scheduled platform, if available.
+        departureTrack:
+          getPredictedTrack(
+            tripId,
+            departure.attributes.stop_sequence,
+            originData.predictions
+          ) ??
+          getTrack(departure.relationships.stop.data?.id),
+
+        arrivalTrack:
+          getPredictedTrack(
+            tripId,
+            destination.attributes.stop_sequence,
+            destinationData.predictions
+          ) ??
+          getTrack(destination.relationships.stop.data?.id),
         departure,
         arrival: destination
       });

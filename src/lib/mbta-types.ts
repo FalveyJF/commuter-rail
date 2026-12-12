@@ -54,7 +54,14 @@ export interface MBTASchedule {
     stop: MBTARelationship;
   };
 }
-
+// MBTA boarding platform or track information.
+export interface MBTAStop {
+    id: string;
+    type: 'stop';
+    attributes: {
+        platform_code: string | null;
+    };
+}
 export interface MBTAPrediction {
   id: string;
   type: 'prediction';

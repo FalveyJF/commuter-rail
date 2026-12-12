@@ -335,6 +335,104 @@
     let selectedOriginStopId = $state("place-FB-0148");
     let selectedDestinationStopId = $state("place-sstat");
 
+    // Persist the user's train-search selections across browser reloads.
+    const USER_PREFERENCES_KEY = "commuter-rail:preferences:v1";
+    let preferencesReady = $state(false);
+
+    type SavedPreferences = {
+        routeId: string;
+        originStopId: string;
+        destinationStopId: string;
+        direction: CommuteDirection;
+        manualDirectionOverride: boolean;
+        serviceDate: string;
+        manualDateOverride: boolean;
+        showPastTrains: boolean;
+    };
+
+    function restoreUserPreferences(): boolean {
+        try {
+            const raw = localStorage.getItem(USER_PREFERENCES_KEY);
+            if (!raw) return false;
+
+            const saved: unknown = JSON.parse(raw);
+            if (!saved || typeof saved !== "object") return false;
+
+            const p = saved as Partial<SavedPreferences>;
+
+            // Restore only complete, valid selections.
+            if (
+                typeof p.routeId !== "string" ||
+                !p.routeId.startsWith("CR-") ||
+                typeof p.originStopId !== "string" ||
+                typeof p.destinationStopId !== "string" ||
+                !p.originStopId ||
+                !p.destinationStopId ||
+                p.originStopId === p.destinationStopId ||
+                (p.direction !== "inbound" && p.direction !== "outbound")
+            ) {
+                return false;
+            }
+
+            selectedRouteId = p.routeId;
+            selectedOriginStopId = p.originStopId;
+            selectedDestinationStopId = p.destinationStopId;
+            direction = p.direction;
+
+            manualDirectionOverride = p.manualDirectionOverride === true;
+
+            if (
+                p.manualDateOverride === true &&
+                typeof p.serviceDate === "string" &&
+                /^\d{4}-\d{2}-\d{2}$/.test(p.serviceDate)
+            ) {
+                serviceDate = p.serviceDate;
+                manualDateOverride = true;
+            }
+
+            showPastTrains = p.showPastTrains === true;
+            return true;
+        } catch {
+            // Continue with defaults if storage is unavailable.
+            return false;
+        }
+    }
+
+    // Save selections when they change, but never before restoration.
+    $effect(() => {
+        if (!preferencesReady) return;
+
+        const preferences: SavedPreferences = {
+            routeId: selectedRouteId,
+            originStopId: selectedOriginStopId,
+            destinationStopId: selectedDestinationStopId,
+            direction,
+            manualDirectionOverride,
+            serviceDate,
+            manualDateOverride,
+            showPastTrains,
+        };
+
+        // Route changes briefly clear both stations.
+        // Do not overwrite a valid saved journey with that state.
+        if (
+            !preferences.originStopId ||
+            !preferences.destinationStopId ||
+            preferences.originStopId === preferences.destinationStopId
+        ) {
+            return;
+        }
+
+        try {
+            localStorage.setItem(
+                USER_PREFERENCES_KEY,
+                JSON.stringify(preferences),
+            );
+        } catch {
+            // Browser storage failure must not affect train loading.
+        }
+    });
+
     // Step 205: Route patterns for the selected line.
     let commuterRailPatterns = $state<CommuterRailRoutePattern[]>([]);
 
@@ -866,7 +964,7 @@
                     new Date(timeA ?? 0).getTime() -
                     new Date(timeB ?? 0).getTime()
                 );
-            })
+            }),
     );
 
     function formatTime(timestamp: string | null): string {
@@ -1369,11 +1467,23 @@
 
     onMount(() => {
         restoreVehicleHistory();
+
+        // Establish defaults for a first-time visitor.
         serviceDate = getEasternServiceDate();
         direction = getDefaultDirection();
-        syncStationsWithDirection(direction);
+
+        // Restore previous selections before loading trains.
+        const restored = restoreUserPreferences();
+
+        if (!restored) {
+            syncStationsWithDirection(direction);
+        }
+
+        // Allow subsequent user changes to be persisted.
+        preferencesReady = true;
         directionInitialized = true;
 
+        // Load trains using the restored journey.
         void loadData(direction, true);
 
         const timer = window.setInterval(refreshSchedule, REFRESH_INTERVAL_MS);
